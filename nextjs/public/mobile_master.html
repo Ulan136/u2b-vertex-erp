@@ -872,21 +872,28 @@ async function zaRenderChangeAcc(certId){
   try{ const r=await fetch('/api/v2/certs/'+certId+'/pay-account',{cache:'no-store'}); if(r.ok) info=await r.json(); }catch(_e){}
   if(!info||!info.accounts||!info.accounts.length){ box.innerHTML=''; return; }
   const cur=info.accounts.map(a=>esc(a.accountName||'—')+' · '+fmtSum(a.amount)+' ₸').join(', ');
+  const curTotal=Number(info.total)||0;
   box.innerHTML='<div style="font-size:12px;margin-bottom:6px;">Деньги ушли на: <b>'+cur+'</b></div>'
-    +'<div style="display:flex;gap:6px;align-items:center;"><select id="za-newacc" style="flex:1;">'+zaAccOptions()+'</select>'
-    +'<button class="btn-outline-sm" id="za-chg-btn" onclick="zaChangeAcc(\''+certId+'\')">🔁 Сменить счёт</button></div>'
-    +(info.accounts.length>1?'<div style="font-size:10px;color:var(--muted);margin-top:4px;">⚠️ Оплата разбита по счетам — смена сведёт её в один приход.</div>':'');
+    +'<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Исправить счёт и/или сумму:</div>'
+    +'<div style="display:flex;gap:6px;align-items:center;">'
+    +'<select id="za-newacc" style="flex:1;">'+zaAccOptions()+'</select>'
+    +'<input id="za-newsum" type="number" inputmode="decimal" value="'+curTotal+'" style="width:110px;" placeholder="сумма ₸">'
+    +'</div>'
+    +'<button class="btn-primary" id="za-chg-btn" style="width:100%;margin-top:6px;" onclick="zaChangeAcc(\''+certId+'\')">💾 Сохранить оплату</button>'
+    +(info.accounts.length>1?'<div style="font-size:10px;color:var(--muted);margin-top:4px;">⚠️ Оплата разбита по счетам — сохранение сведёт её в один приход.</div>':'');
 }
 async function zaChangeAcc(certId){
   const sel=document.getElementById('za-newacc'); const accountId=sel?sel.value:'';
   if(!accountId){ toast('⚠️ Выберите счёт'); return; }
-  const btn=document.getElementById('za-chg-btn'); if(btn){btn.disabled=true;btn.textContent='Меняю…';}
+  const sumEl=document.getElementById('za-newsum'); const amount=Number(sumEl&&sumEl.value||0);
+  if(!(amount>0)){ toast('⚠️ Укажите сумму больше 0'); return; }
+  const btn=document.getElementById('za-chg-btn'); if(btn){btn.disabled=true;btn.textContent='Сохраняю…';}
   try{
-    const r=await fetch('/api/v2/certs/'+certId+'/pay-account',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({accountId})});
+    const r=await fetch('/api/v2/certs/'+certId+'/pay-account',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({accountId,amount})});
     if(r.status===401){location.href='/login?from=/master';return;}
     if(!r.ok){ let m='HTTP '+r.status; try{const e=await r.json();m=e.error||m;}catch(_e){} throw new Error(m); }
-    toast('✅ Счёт изменён'); await zaLoadPositions();
-  }catch(e){ toast('⚠️ '+e.message); if(btn){btn.disabled=false;btn.textContent='🔁 Сменить счёт';} }
+    toast('✅ Оплата исправлена'); await zaLoadPositions(); loadCashSummary();
+  }catch(e){ toast('⚠️ '+e.message); if(btn){btn.disabled=false;btn.textContent='💾 Сохранить оплату';} }
 }
 async function zaAcceptPayment(){
   if(!zaOrderId){ toast('⚠️ Сначала создайте позиции'); return; }

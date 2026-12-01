@@ -194,11 +194,15 @@ export const certsService = {
     return { orderId: cert.orderId ?? null, byOrder: !!cert.orderId, accounts, total: m2(total) };
   },
 
-  // Сменить счёт оплаты: сторнируем весь проведённый доход (по заявке или по
-  // серту) и заводим один приход на новый счёт на ту же сумму. Для Выездной это
-  // меняет счёт оплаты ВСЕЙ заявки (все её позиции). Всё одной транзакцией.
+  // Исправить оплату: сторнируем весь проведённый доход (по заявке или по серту)
+  // и заводим один приход на новый счёт. По умолчанию — та же сумма; если передан
+  // amount (мастер ошибся в сумме) — на новую сумму. Для Выездной это меняет
+  // оплату ВСЕЙ заявки (все её позиции). Всё одной транзакцией.
   async changePayAccount(certId: string, input: unknown, actor?: { id: string; name?: string } | null) {
-    const { accountId } = z.object({ accountId: z.string().uuid('Выберите счёт') }).parse(input);
+    const { accountId, amount } = z.object({
+      accountId: z.string().uuid('Выберите счёт'),
+      amount: z.coerce.number().positive('Сумма должна быть больше 0').optional(),
+    }).parse(input);
     const cert = await certsRepo.findById(certId);
     if (!cert) throw notFound('Сертификат не найден');
     // Раздел считаем ДО транзакции (это чтение справочника филиалов).
@@ -217,19 +221,23 @@ export const certsService = {
       if ((acc.section || 'other') !== wantSection) {
         throw badRequest(`Счёт «${acc.name}» не из раздела этой поверки (${srcLabel(wantSection)}) — выберите счёт своего раздела`);
       }
-      const sameOnly = live.length === 1 && live[0].accountId === accountId;
+      // Новая сумма: если мастер её задал — на неё, иначе прежний итог.
+      const newTotal = amount != null ? m2(amount) : m2(total);
+      // «Ничего не меняется» только если и счёт тот же, и сумма не менялась.
+      const sameAmount = amount == null || Math.abs(Number(amount) - total) < 0.01;
+      const sameOnly = live.length === 1 && live[0].accountId === accountId && sameAmount;
       if (sameOnly) return { ok: true, unchanged: true, account: acc.name, total: m2(total) };
       const name = (live[0].name as string) || 'Поверка (выездная)';
       const src = (live[0].source as string) || 'Поверка';
       for (const o of live) await financeService.reverseOperation(o.id, actor?.id ?? null, tx);
       await financeService.createOperation(
-        { opType: 'Приход', accountId, amount: m2(total), name, source: src, accountName: acc.name,
+        { opType: 'Приход', accountId, amount: m2(newTotal), name, source: src, accountName: acc.name,
           ...(cert.orderId ? { orderId: cert.orderId } : { certId }) },
         actor?.id ?? null, tx,
       );
       // доход переведён на один реальный счёт → это больше не зачёт: снимаем метку «Смешанная»
       if (!cert.orderId) await certsRepo.update(certId, { settledByOffset: false }, tx);
-      return { ok: true, account: acc.name, total: m2(total) };
+      return { ok: true, account: acc.name, total: newTotal };
     });
   },
 
