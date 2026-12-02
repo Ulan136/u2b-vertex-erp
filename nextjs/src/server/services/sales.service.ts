@@ -160,11 +160,23 @@ export const salesService = {
       const agg = aggregateItems(items);
 
       if (itemsProvided) {
-        for (const it of itemsOf(old)) {
-          await productsService.createMovement({ productId: it.productId, moveType: 'IN', qty: it.qty, price: it.price, comment: `Правка ${old.saleNo}: возврат` }, actor, tx);
-        }
-        for (const it of items) {
-          await productsService.createMovement({ productId: it.productId, moveType: 'OUT', qty: it.qty, price: it.price, comment: `Правка ${old.saleNo}: списание` }, actor, tx);
+        // Двигаем склад ТОЛЬКО на разницу по каждому товару, а не «весь возврат +
+        // всё списание»: иначе правка даже без смены количества плодит парные
+        // движения (возврат+списание) и завышает «Расход» в отчёте (73 вместо 64).
+        // delta>0 → доп. списание (OUT), delta<0 → возврат на склад (IN), 0 → ничего.
+        const byProd = (list: Array<{ productId: string; qty: number; price: number }>) => {
+          const m = new Map<string, { qty: number; price: number }>();
+          for (const it of list) { const c = m.get(it.productId) || { qty: 0, price: it.price }; c.qty += it.qty; m.set(it.productId, c); }
+          return m;
+        };
+        const oldBy = byProd(itemsOf(old));
+        const newBy = byProd(items);
+        const pids = Array.from(new Set(Array.from(oldBy.keys()).concat(Array.from(newBy.keys()))));
+        for (const pid of pids) {
+          const o = oldBy.get(pid); const n = newBy.get(pid);
+          const delta = (n?.qty || 0) - (o?.qty || 0);
+          if (delta > 0) await productsService.createMovement({ productId: pid, moveType: 'OUT', qty: delta, price: n?.price ?? 0, comment: `Правка ${old.saleNo}: списание` }, actor, tx);
+          else if (delta < 0) await productsService.createMovement({ productId: pid, moveType: 'IN', qty: -delta, price: o?.price ?? 0, comment: `Правка ${old.saleNo}: возврат` }, actor, tx);
         }
       }
 

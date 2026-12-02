@@ -120,18 +120,26 @@ export const productsRepo = {
       .orderBy(desc(stockMovements.createdAt), desc(stockMovements.moveDate)).limit(limit);
   },
 
-  // Сводка движений по SKU за период (ТОЛЬКО чтение): Приход = Σ IN, Расход = Σ OUT,
-  // ревизии отдельно. Ничего не пишет — для колонок Приход/Расход на экране остатков.
+  // Сводка движений по SKU за период (ТОЛЬКО чтение): Приход/Расход по SKU для
+  // колонок экрана остатков. ВАЖНО: правка/отмена продажи пишут пару движений —
+  // IN «Правка …: возврат» / «Возврат: отмена продажи …» (товар вернулся) и OUT
+  // «Правка …: списание». Если считать Расход как Σ всех OUT, он завышается на
+  // число правок/отмен (у директора 73 вместо 64). Поэтому:
+  //   Расход = Σ OUT − Σ (возвратные IN)   (возврат гасит повторное списание)
+  //   Приход = Σ IN  − Σ (возвратные IN)   (это не закуп, а возврат на склад)
+  // Сторнированные (reversed_at) строки не считаем вовсе.
   movementsSummary: (from?: string | null, to?: string | null) => {
-    const conds = [];
+    const conds = [sql`${stockMovements.reversedAt} is null`];
     if (from) conds.push(gte(stockMovements.moveDate, from));
     if (to) conds.push(lte(stockMovements.moveDate, to));
+    // Возвратный IN: правка продажи вернула товар / отмена продажи вернула товар.
+    const isReturn = sql`(${stockMovements.comment} ilike 'Правка %возврат%' or ${stockMovements.comment} ilike 'Возврат: отмена продажи%')`;
     return db.select({
       skuCode : stockMovements.skuCode,
-      inQty   : sql<number>`coalesce(sum(case when ${stockMovements.moveType} = 'IN'   then ${stockMovements.qty} else 0 end), 0)`,
-      outQty  : sql<number>`coalesce(sum(case when ${stockMovements.moveType} = 'OUT'  then ${stockMovements.qty} else 0 end), 0)`,
+      inQty   : sql<number>`coalesce(sum(case when ${stockMovements.moveType} = 'IN' and not ${isReturn} then ${stockMovements.qty} else 0 end), 0)`,
+      outQty  : sql<number>`coalesce(sum(case when ${stockMovements.moveType} = 'OUT' then ${stockMovements.qty} when ${stockMovements.moveType} = 'IN' and ${isReturn} then -${stockMovements.qty} else 0 end), 0)`,
       revPlus : sql<number>`coalesce(sum(case when ${stockMovements.moveType} = 'REV+' then ${stockMovements.qty} else 0 end), 0)`,
       revMinus: sql<number>`coalesce(sum(case when ${stockMovements.moveType} = 'REV-' then ${stockMovements.qty} else 0 end), 0)`,
-    }).from(stockMovements).where(conds.length ? and(...conds) : undefined).groupBy(stockMovements.skuCode);
+    }).from(stockMovements).where(and(...conds)).groupBy(stockMovements.skuCode);
   },
 };
